@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Alex Tu
 # Regression tests for ingest-footage.sh — the bugs found in the October 2026
 # audit, one case each. Nothing real is touched: every case gets its own
 # sandbox under a mktemp dir with a fake card, staging area and "NAS" (a local

@@ -10,7 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.0.1] - 2026-12-25
 
 A patch release: one bug fix in the script, no change to how it is used or to
-anything it writes. Upgrading is just replacing the file.
+anything it writes. Upgrading is just replacing the file. It is also the first
+release that says what you may do with it.
+
+### Added
+
+- `LICENSE`: GNU General Public License v3.0 or later, copyright Alex Tu. Until
+  now the repository was public with no terms at all, which grants nothing
+  beyond viewing and forking on GitHub and — the part that matters for a tool
+  that tells you a card is safe to erase — carried no written warranty
+  disclaimer. The programs each carry the notice and an
+  `SPDX-License-Identifier: GPL-3.0-or-later` line, because `ingest-footage.sh`
+  is self-contained and gets copied on its own, and a copy travelling without
+  the notice would give no sign of the copyleft.
 
 ### Fixed
 

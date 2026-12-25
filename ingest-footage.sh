@@ -9,9 +9,27 @@
 #   ./ingest-footage.sh run              # stage + verify + push + verify-remote
 #   ./ingest-footage.sh status           # what's staged, what's pushed
 #
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Copyright (C) 2026 Alex Tu
+#
+# This program is free software: you can redistribute it and/or modify it under
+# the terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+# FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
+# details. It decides when a card is safe to erase; satisfy yourself that it is
+# right before you trust it with footage you cannot recapture.
+#
+# You should have received a copy of the GNU General Public License along with
+# this program.  If not, see <https://www.gnu.org/licenses/>.
+#
 set -euo pipefail
 
-VERSION=1.0.0
+VERSION=1.0.1
 SELF="$(basename "$0")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
