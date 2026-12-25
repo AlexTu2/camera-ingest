@@ -8,9 +8,16 @@
 #
 # 2. Nothing may ever be deleted from the camera card. The tool has no delete
 #    path for the card by design — that is the reason it exists — so a test
-#    must be able to prove it. Any rm touching $FAKE_CARD is refused loudly
-#    and recorded in $FAKE_CARD_TRIPWIRE, which a case can assert is absent.
-#    This is a backstop, not a licence: it must never actually fire.
+#    must be able to prove it. An rm given an absolute path argument under
+#    $FAKE_CARD is refused loudly and recorded in $FAKE_CARD_TRIPWIRE, which a
+#    case can assert is absent.
+#
+#    Read that narrowly. It is a prefix match on the arguments, so it does not
+#    catch a relative path with the cwd inside the card, a symlink or `..` into
+#    it, or a deletion by something other than rm. It is a tripwire for the
+#    obvious case, not a sandbox: the guarantee comes from the tool having no
+#    card delete path at all, which is checked by reading it. This should never
+#    fire.
 set -uo pipefail
 . "$(dirname "$0")/_real.sh"
 
