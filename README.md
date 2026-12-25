@@ -275,3 +275,17 @@ to the NAS. Check progress with `journalctl --user -u immich-tag.service`.
 Only when `status` shows `VERIFIED=yes` for that batch **and** you have a
 third copy. Do it in the camera, not with `rm` — the script deliberately has
 no delete path.
+
+## Licence
+
+[GNU General Public License v3.0 or later](LICENSE). Use it, change it, pass it
+on; if you distribute a changed version, that version has to come with its
+source under the same licence, so whoever gets it keeps the same freedoms you
+had.
+
+No warranty, and that word is doing real work here. This tool's whole job is
+to answer one question — is every clip on this card provably somewhere else? —
+and you are the one who then erases the card. It is tested (`tests/run-tests.sh`
+and `tests/test_tray.py`) against a camera, a laptop and a NAS it has no way to
+check from here. Read `format-check`, run it against footage you can still
+recapture, and keep a third copy regardless.

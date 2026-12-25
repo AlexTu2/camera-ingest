@@ -8,6 +8,24 @@
 # Immich reads the folder read-only (/mnt/luna in the immich stack). The helper
 # creates missing XMP tag sidecars over SSH; media and existing XMP are preserved.
 # Needs curl, jq, python3 and SSH access to the NAS.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Copyright (C) 2026 Alex Tu
+#
+# This program is free software: you can redistribute it and/or modify it under
+# the terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+# FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
+# details.
+#
+# You should have received a copy of the GNU General Public License along with
+# this program.  If not, see <https://www.gnu.org/licenses/>.
+#
 set -euo pipefail
 
 CONF="${FOOTAGE_CONF:-$HOME/.config/footage-ingest.conf}"

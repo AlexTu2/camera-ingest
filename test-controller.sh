@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Alex Tu
 # Exercises push_parallel's auto stream controller against simulated links,
 # using a local folder as the "NAS" (no network, no ssh). Each case fakes the
 # interface byte counter so the measured rate depends on the stream count.
