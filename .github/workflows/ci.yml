@@ -1,0 +1,114 @@
+# Runs both test suites on every push and every pull request.
+#
+# Nothing real is touched: the bash cases build a fake card, staging area and
+# "NAS" (a local folder) under a mktemp dir, and the tray tests mock `gi`. So a
+# throwaway runner is a perfectly good place to run them — but three details of
+# the environment are load-bearing, and each is commented where it is set up.
+#
+#   bash tests/run-tests.sh               34 cases, ingest-footage.sh regressions
+#   python3 -m unittest discover -s tests 60 tests, the tray
+#
+# ShellCheck runs too, but only to report. It never fails the build.
+
+name: tests
+
+on:
+  push:
+  pull_request:
+
+# The job reads the checkout and nothing else. No secrets, no publishing.
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Both suites on Ubuntu
+    # ubuntu-latest runs the job as the non-root user `runner`, and that is a
+    # requirement, not an accident: three bash cases simulate an unreadable
+    # card with `chmod 000`, and root ignores file permissions, so those cases
+    # fail as root. Do not wrap the test steps in `sudo` and do not move this
+    # job into a container image that runs as root.
+    runs-on: ubuntu-latest
+
+    env:
+      # ingest-footage.sh reads $USER at line 20 (`NAS_USER="$USER"`) while
+      # `set -euo pipefail` is in force, so with USER unset all 34 bash cases
+      # die on `USER: unbound variable` before they do anything. Runners do set
+      # USER, but setting it here writes the dependency down and keeps it from
+      # drifting. The value is cosmetic — the tests override NAS_USER in their
+      # own sandbox config.
+      USER: tester
+
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Check the tools the tests shell out to
+        run: |
+          # bash, coreutils (sha256sum) and python3 ship with the runner image.
+          # rsync is the one the tests call for real — the rsync fake is
+          # pass-through on purpose, because the tests want a real copy — so
+          # install it if the image ever stops including it. sudo appears here
+          # and nowhere else: the suites themselves must run unprivileged.
+          command -v rsync >/dev/null 2>&1 || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rsync
+          }
+          bash --version | head -1
+          rsync --version | head -1
+          sha256sum --version | head -1
+          python3 --version
+          # Expect a non-zero uid here. If this ever says uid=0(root), the
+          # chmod 000 cases below will fail and the comment above explains why.
+          id
+
+      - name: Give the tray tests a writable XDG_RUNTIME_DIR
+        run: |
+          # tests/test_tray.py::Locks::test_real_flock_is_seen puts a temp file
+          # in $XDG_RUNTIME_DIR and takes a real flock on it. A runner has no
+          # login session, so /run/user/<uid> is not guaranteed to exist or be
+          # writable, and the test ERRORs rather than fails when it is not.
+          # Point it at a directory we make. 0700 is what a real runtime dir
+          # is, and these tests are about lock behaviour, so match it.
+          #
+          # The bash suite does not need this: run-tests.sh exports its own
+          # per-case XDG_RUNTIME_DIR inside the sandbox.
+          mkdir -p "$RUNNER_TEMP/xdg"
+          chmod 700 "$RUNNER_TEMP/xdg"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
+
+      - name: Bash suite — ingest-footage.sh regressions (34 cases)
+        run: bash tests/run-tests.sh
+
+      - name: Python suite — tray (60 tests)
+        # No pip install step: these tests need nothing beyond the standard
+        # library, and `gi` is mocked rather than imported.
+        run: python3 -m unittest discover -s tests
+
+      - name: ShellCheck — report only
+        # Around 70 findings today, in shell that works and is covered by the
+        # suites above. Cleaning them up is a separate piece of work, so this
+        # step prints the list and is explicitly allowed to fail: the job goes
+        # green regardless. ShellCheck is preinstalled on the runner image; if
+        # it ever is not, continue-on-error covers that too.
+        #
+        # tests/fakes/_real.sh has no shebang because it is sourced; it carries
+        # a `shellcheck shell=bash` directive so it can still be checked.
+        continue-on-error: true
+        run: |
+          shellcheck \
+            ingest-footage.sh \
+            immich-tag.sh \
+            test-controller.sh \
+            tests/run-tests.sh \
+            tests/fakes/_real.sh \
+            tests/fakes/ssh \
+            tests/fakes/rsync \
+            tests/fakes/sha256sum \
+            tests/fakes/rm \
+            tests/fakes/sleep \
+            tests/fakes/nmcli \
+            tests/fakes/ip \
+            tests/fakes/tailscale \
+            tests/fakes/notify-send \
+            tests/fakes/systemd-inhibit
