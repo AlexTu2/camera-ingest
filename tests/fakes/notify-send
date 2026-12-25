@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Stand-in for notify-send. There is no desktop in a test run. The tool
+# already records every message to its own MESSAGES_FILE when
+# NOTIFY_DESKTOP=1, which is what a case should assert on; this just stops
+# the real binary being called and keeps the call in $FAKE_LOG.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+log_call "notify-send $*"
+exit 0

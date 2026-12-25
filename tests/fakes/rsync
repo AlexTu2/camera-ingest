@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Stand-in for rsync. The "NAS" is a local directory, so strip the
+# "user@host:" that the tool puts in front of the remote path and hand the
+# rest to the real rsync. Everything about the copy stays real: the tests
+# check sha256 digests of what lands, so a mock copy would prove nothing.
+#
+#   FAKE_RSYNC_KILL_ON=NAME   when a --files-from list mentions NAME, kill -9
+#                             before copying. Models a transfer that dies with
+#                             its file in flight.
+#   FAKE_RSYNC_KILL_TARGET=self|worker
+#                             what to kill. These are two different failures
+#                             and the tool reports them differently:
+#                               self   — rsync itself dies, so the tool counts
+#                                        a failed file ("N file(s) failed")
+#                               worker — the stream process running rsync dies
+#                                        with it, which the tool reports as
+#                                        "upload stopped early"
+#                             Default: self.
+#   FAKE_RSYNC_STALL=SECS     when invoked with --files-from, sleep SECS
+#                             first. Models a stream still running when the
+#                             tool is interrupted.
+#
+# Both only fire for the per-file streams (--files-from), not the directory
+# pass, so a batch gets set up normally and then fails mid-transfer.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+args=(); files_from=""
+for a in "$@"; do
+  case "$a" in
+    --files-from=*) files_from="${a#--files-from=}" ;;
+  esac
+  # strip a leading "user@host:" from remote specs; sandbox paths never match
+  case "$a" in
+    *@*:*) a="${a#*:}" ;;
+    "${FAKE_REMOTE:-}":*) a="${a#*:}" ;;
+  esac
+  args+=("$a")
+done
+
+log_call "rsync $*"
+
+if [ -n "$files_from" ]; then
+  if [ -n "${FAKE_RSYNC_KILL_ON:-}" ] && grep -q -- "$FAKE_RSYNC_KILL_ON" "$files_from" 2>/dev/null; then
+    case "${FAKE_RSYNC_KILL_TARGET:-self}" in
+      worker) kill -9 "$PPID" ;;   # the stream process that invoked us
+      *)      kill -9 $$ ;;
+    esac
+  fi
+  [ -z "${FAKE_RSYNC_STALL:-}" ] || real sleep "$FAKE_RSYNC_STALL"
+fi
+
+real rsync "${args[@]}"

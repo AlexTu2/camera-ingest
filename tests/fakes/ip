@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Stand-in for ip. uplink_conn runs `ip route show default` and pulls the
+# device name out, then asks nmcli about it. Faking this keeps the tests
+# hermetic: otherwise a machine with no default route never reaches nmcli,
+# and a machine with one reports its real uplink.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+log_call "ip $*"
+
+case "$*" in
+  "route show default")
+    printf 'default via 192.0.2.1 dev %s proto dhcp metric 100\n' "${FAKE_NET_DEV:-eth-test}" ;;
+  *) : ;;
+esac

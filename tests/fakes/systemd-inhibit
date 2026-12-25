@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stand-in for systemd-inhibit: always reports that it could not take a lock,
+# which is what the old in-process stub did. The tool must carry on without a
+# sleep inhibitor rather than refuse to run, and CI has no systemd session.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+log_call "systemd-inhibit $*"
+exit 1

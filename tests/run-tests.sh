@@ -2,14 +2,45 @@
 # Regression tests for ingest-footage.sh — the bugs found in the October 2026
 # audit, one case each. Nothing real is touched: every case gets its own
 # sandbox under a mktemp dir with a fake card, staging area and "NAS" (a local
-# folder), its own config, HOME, TMPDIR and XDG_RUNTIME_DIR. ssh/rsync are
-# replaced by local stand-ins, and `rm -rf` is switched off (sandboxes are left
-# behind on purpose — delete them by hand).
+# folder), its own config, HOME, TMPDIR and XDG_RUNTIME_DIR. ssh, rsync and the
+# rest of the outside world are stand-in executables first on PATH
+# (tests/fakes/), and `rm -rf` is switched off (sandboxes are left behind on
+# purpose — delete them by hand).
 #   tests/run-tests.sh            # all cases
 #   tests/run-tests.sh trash      # only cases whose name contains "trash"
+#
+# Write a case with `script SUBCOMMAND`, `conf_set` and the FAKE_* variables.
+# Driving the tool from outside — command line, config, environment, PATH —
+# means a case describes behaviour rather than this particular implementation,
+# so it survives a rewrite in another language. 28 of the 34 cases do that.
+#
+# The other 6 still call `load`, which sources the top half of the script and
+# reaches inside it. Each needs a change to the tool before it can be
+# converted, and the tool is deliberately untouched here:
+#
+#   t_watch_retry_and_stale_safe      overrides cmd_camera and uses sleep as a
+#       scheduler to mutate the card between poll ticks. Needs cmd_watch to run
+#       each camera pass as a subprocess ("$0" camera) so a PATH fake could
+#       stand in for it.
+#   t_camera_state_on_verify_failure  overrides cmd_verify to fail outright.
+#   t_camera_state_on_term            overrides cmd_verify to block so the run
+#       can be TERMed mid-verify.
+#       Both need the camera pass to invoke verify as a subprocess, or an
+#       injectable failure point, to be driven from outside.
+#   t_camera_state_when_stopped       overrides notify to exit 9 at an exact
+#       point mid-run, then calls camera_exit and `state` directly. Needs a way
+#       to ask the tool to die at a named step.
+#   t_camera_busy_flag                calls camera_busy, camera_flag and state
+#       directly. Needs the busy flag exposed, e.g. a `status --busy` that
+#       reports it.
+#   t_net_guard_unknown_network       asserts net_guard's own exit code (3).
+#       The nmcli and tailscale fakes already drive its inputs; it needs a
+#       subcommand that runs just the network check and returns its status.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="${FOOTAGE_SCRIPT:-$HERE/../ingest-footage.sh}"     # FOOTAGE_SCRIPT: test another copy
+FAKES="$HERE/fakes"                                        # stand-in ssh, rsync, ... on PATH
+REAL_PATH="$PATH"                                          # PATH without the fakes, for `real`
 T="$(mktemp -d "${TMPDIR:-/tmp}/footage-tests.XXXXXX")"
 # the library part: everything above the main block (as test-controller.sh does)
 sed -n '1,/^# -* main ---/p' "$SCRIPT" > "$T/lib.sh"
@@ -39,32 +70,37 @@ PUSH_TICK_SECS=1
 NETWORK_GUARD=0
 EOF
   export FOOTAGE_CONF="$C/conf" XDG_RUNTIME_DIR="$C/run" TMPDIR="$C/tmp" HOME="$C/home"
+  # The fakes go first on PATH, so the tool reaches ssh, rsync, sha256sum,
+  # tailscale, nmcli and the rest through its own command lookup rather than
+  # through functions a test defined inside it. Behaviour is driven by the
+  # FAKE_* variables each case exports. See tests/fakes/README.md.
+  export PATH="$FAKES:$REAL_PATH"
+  # the rm fake refuses anything under the card, and records it here if asked
+  export FAKE_CARD="$CARD" FAKE_CARD_TRIPWIRE="$C/card-tripwire"
+  unset SSH_FAIL FAKE_LOG FAKE_RSYNC_KILL_ON FAKE_RSYNC_STALL FAKE_SHA256SUM_MODE \
+        FAKE_SLEEP_MAX FAKE_NET_CONNECTION FAKE_NET_METERED FAKE_TAILSCALE_DOWN \
+        FAKE_TAILSCALE_PATH
 }
 
-# the real script, as a command (set -e in force) — only for NAS-less commands
+# The real script, as a command, with set -e in force — the way a user runs it.
+# This is how a case should drive the tool: subcommand in, exit status and
+# files out. It works against any implementation, not just this Bash one.
 script() { bash "$SCRIPT" "$@"; }
 
-# the library, sourced, with the NAS and everything outside the sandbox stubbed
+# conf_set KEY=VALUE... — append settings to the case's config file. A case
+# that used to set a variable after sourcing the library sets it here instead,
+# so the tool picks it up the same way a real install would.
+conf_set() { printf '%s\n' "$@" >> "$C/conf"; }
+
+# The library, sourced. Only for the handful of cases that still have to call
+# an internal function directly — everything the NAS and the wider machine
+# provide is stubbed on PATH now (tests/fakes/), not in here. A case that only
+# needs a subcommand should use `script` instead; see the note above the cases.
 load() {
   [ -r "$FOOTAGE_CONF" ] || { echo "no sandbox config"; exit 99; }
   # shellcheck disable=SC1091
   . "$T/lib.sh"
   set +e
-  ssh() {   # "ssh [opts] host command": run the command here; SSH_FAIL=1 = link down
-    while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
-    shift
-    [ -z "${SSH_FAIL:-}" ] || return 255
-    bash -c "$*"
-  }
-  rsync() {  # host:path -> path
-    local a=() x; for x in "$@"; do a+=("${x#"$(remote):"}"); done
-    command rsync "${a[@]}"
-  }
-  rm() { case " $* " in *" -rf "*) return 0 ;; esac; command rm "$@"; }
-  net_guard() { return 0; }
-  tailscale_check() { :; }
-  uplink_conn() { :; }
-  systemd-inhibit() { return 1; }
 }
 
 mkfile() { mkdir -p "$(dirname "$1")"; head -c "${2:-3000}" /dev/urandom > "$1"; }
@@ -143,11 +179,10 @@ t_stage_unreadable_card() {
 
 # 1 + 12: camera run on such a card: no "nothing new", and an error state
 t_camera_unreadable_card() {
-  load
   mkfile "$CARD/DCIM/Camera01/A.mp4"
   mk_batch 2026-10-01_luna-sd checked pushed verified
   mkfile "$CARD/DCIM/Camera02/B.mp4"; chmod 000 "$CARD/DCIM/Camera02"
-  ( cmd_camera ) > "$C/out" 2>&1; local rc=$?
+  script camera > "$C/out" 2>&1; local rc=$?
   chmod 755 "$CARD/DCIM/Camera02"
   cat "$C/out"
   check "camera run fails" isnt "$rc" 0
@@ -194,11 +229,10 @@ t_format_check_trash() {
 
 # 3: camera check — index files that changed are ignored, footage is checked
 t_camera_check_ignores_index_files() {
-  load
   mkfile "$CARD/DCIM/Camera01/A.mp4"; mkfile "$CARD/DCIM/fileinfo_list.list" 100; mkfile "$CARD/MISC/dcf_management.db" 100
   mk_batch 2026-10-01_luna-sd                   # staged, never checked against the camera
   echo changed >> "$CARD/DCIM/fileinfo_list.list"; echo changed >> "$CARD/MISC/dcf_management.db"
-  ( cmd_camera ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script camera > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "run succeeds" is "$rc" 0
   check "checked.ok written" test -e "$C/stage/2026-10-01_luna-sd/.ingest/checked.ok"
   check "verified.ok written" test -e "$C/stage/2026-10-01_luna-sd/.ingest/verified.ok"
@@ -208,17 +242,12 @@ t_camera_check_ignores_index_files() {
 
 # 3: sha256sum dying right after an index file's FAILED line is NOT a pass
 t_camera_check_sha256sum_dies() {
-  load
   mkfile "$CARD/DCIM/Camera01/A.mp4"; mkfile "$CARD/DCIM/fileinfo_list.list" 100
   mk_batch 2026-10-01_luna-sd
   echo changed >> "$CARD/DCIM/fileinfo_list.list"
-  sha256sum() {
-    if [ "$PWD" = "$CARD" ] && [[ " $* " == *" -c "* ]]; then
-      echo "./DCIM/fileinfo_list.list: FAILED"; return 1      # ...and then it died
-    fi
-    command sha256sum "$@"
-  }
-  ( cmd_camera ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  export FAKE_SHA256SUM_DIE_CHECKING_IN="$CARD" \
+         FAKE_SHA256SUM_DIE_LINE="./DCIM/fileinfo_list.list"
+  script camera > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "run fails" isnt "$rc" 0
   check "no checked.ok" test ! -e "$C/stage/2026-10-01_luna-sd/.ingest/checked.ok"
   check "state error" is "$(phase)" error
@@ -227,14 +256,13 @@ t_camera_check_sha256sum_dies() {
 
 # 3: footage that really differs is a mismatch
 t_camera_check_real_mismatch() {
-  load
   mkfile "$CARD/DCIM/Camera01/A.mp4"
   mk_batch 2026-10-01_luna-sd
   local b="$C/stage/2026-10-01_luna-sd"
   # same size and mtime (so the stage sees nothing new), different bytes
   mkfile "$C/other" 3000; touch -r "$CARD/DCIM/Camera01/A.mp4" "$C/stamp"
   cat "$C/other" > "$CARD/DCIM/Camera01/A.mp4"; touch -r "$C/stamp" "$CARD/DCIM/Camera01/A.mp4"
-  ( cmd_camera ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script camera > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "run fails" isnt "$rc" 0
   check "no checked.ok" test ! -e "$b/.ingest/checked.ok"
   check "reason mismatch" is "$(reason)" mismatch
@@ -261,9 +289,8 @@ mk_push_batch() {   # a staged batch of N small files, not from the card
 
 # 5: a normal parallel push still works
 t_push_parallel_ok() {
-  load
   mk_push_batch 2026-10-01_luna-sd 6
-  ( cmd_push ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script push > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "rc 0" is "$rc" 0
   check "pushed.ok written" test -e "$C/stage/2026-10-01_luna-sd/.ingest/pushed.ok"
   ( cd "$C/nas/incoming/2026-10-01_luna-sd" && sha256sum --quiet -c "$C/stage/2026-10-01_luna-sd/.ingest/manifest.sha256" )
@@ -272,15 +299,10 @@ t_push_parallel_ok() {
 
 # 5: a stream that dies takes its file with it — that is not a finished push
 t_push_parallel_stream_dies() {
-  load
   mk_push_batch 2026-10-01_luna-sd 6
-  rsync() {
-    local a=() x ff=""
-    for x in "$@"; do a+=("${x#"$(remote):"}"); case "$x" in --files-from=*) ff="${x#--files-from=}" ;; esac; done
-    if [ -n "$ff" ] && grep -q 'F_3.mp4' "$ff"; then kill -9 "$BASHPID"; fi
-    command rsync "${a[@]}"
-  }
-  ( cmd_push ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  # the stream carrying F_3 is killed outright, rsync and all
+  export FAKE_RSYNC_KILL_ON=F_3.mp4 FAKE_RSYNC_KILL_TARGET=worker
+  script push > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "push fails" isnt "$rc" 0
   check "no pushed.ok" test ! -e "$C/stage/2026-10-01_luna-sd/.ingest/pushed.ok"
   check "says it stopped early" has "$C/out" "upload stopped early"
@@ -288,19 +310,13 @@ t_push_parallel_stream_dies() {
 
 # 5: TERM during the upload must not leave pushed.ok behind
 t_push_parallel_interrupted() {
-  load
   mk_push_batch 2026-10-01_luna-sd 6
-  rsync() {
-    local a=() x ff=""
-    for x in "$@"; do a+=("${x#"$(remote):"}"); case "$x" in --files-from=*) ff=1 ;; esac; done
-    [ -z "$ff" ] || command sleep 20
-    command rsync "${a[@]}"
-  }
-  ( cmd_push; echo "cmd_push returned $?" > "$C/returned" ) > "$C/out" 2>&1 &
+  export FAKE_RSYNC_STALL=20             # every file stream is still running
+  ( script push; echo "push returned $?" > "$C/returned" ) > "$C/out" 2>&1 &
   local pid=$!
   command sleep 3; kill -TERM "$pid"; wait "$pid"; local rc=$?; cat "$C/out"
   check "exit status is not 0" isnt "$rc" 0
-  check "cmd_push did not carry on past the interrupt" test ! -e "$C/returned"
+  check "push did not carry on past the interrupt" test ! -e "$C/returned"
   check "no pushed.ok" test ! -e "$C/stage/2026-10-01_luna-sd/.ingest/pushed.ok"
   command sleep 1
   check "stream rsyncs were stopped too" test -z "$(pgrep -f "$C/tmp/footage-push" || true)"
@@ -324,12 +340,12 @@ t_stage_resumes_after_copy() {
 
 # 7 + 8: flatten moves ALL footage, wherever it sits under DCIM/<folder>/
 t_flatten_all_footage() {
-  load; NAS_FLATTEN_TO="$C/nas/flat"
+  conf_set "NAS_FLATTEN_TO=\"$C/nas/flat\""
   mkfile "$CARD/DCIM/Camera01/A.mp4"; mkfile "$CARD/DCIM/Camera02/B.mp4"; mkfile "$CARD/DCIM/Camera01/sub/C.mp4"
   mkfile "$CARD/DCIM/Camera01/.hidden.mp4"; mkfile "$CARD/DCIM/fileinfo_list.list" 100; mkfile "$CARD/MISC/dcf_management.db" 100
   mk_batch 2026-10-01_luna-sd checked
   local b="$C/stage/2026-10-01_luna-sd"
-  ( cmd_push && cmd_verify_remote ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  { script push && script verify-remote; } > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "rc 0" is "$rc" 0
   check "flattened.ok written" test -e "$b/.ingest/flattened.ok"
   check "all four footage files are loose on the NAS" is "$(ls -A "$C/nas/flat" | LC_ALL=C sort | tr '\n' ' ')" ".hidden.mp4 A.mp4 B.mp4 C.mp4 "
@@ -339,13 +355,13 @@ t_flatten_all_footage() {
 
 # 8: anything that is not a camera index file blocks the removal
 t_flatten_refuses_leftovers() {
-  load; NAS_FLATTEN_TO="$C/nas/flat"
+  conf_set "NAS_FLATTEN_TO=\"$C/nas/flat\""
   mkfile "$CARD/DCIM/Camera01/A.mp4"; mkfile "$CARD/notes.txt" 50; mkfile "$CARD/DCIM/fileinfo_list.list" 100
   mk_batch 2026-10-01_luna-sd checked
   local b="$C/stage/2026-10-01_luna-sd" r="$C/nas/incoming/2026-10-01_luna-sd"
-  ( cmd_push ) > "$C/out" 2>&1
+  script push > "$C/out" 2>&1
   mkfile "$r/DCIM/Camera01/stray.bin" 500          # on the NAS, in no manifest
-  ( cmd_verify_remote ) >> "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script verify-remote >> "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "verify-remote reports failure" is "$rc" 1
   check "verified (the data is fine)" test -e "$b/.ingest/verified.ok"
   check "not marked flattened" test ! -e "$b/.ingest/flattened.ok"
@@ -357,12 +373,12 @@ t_flatten_refuses_leftovers() {
 
 # 8: same name in two DCIM subfolders, different contents: never overwritten
 t_flatten_name_collision() {
-  load; NAS_FLATTEN_TO="$C/nas/flat"
+  conf_set "NAS_FLATTEN_TO=\"$C/nas/flat\""
   mkfile "$CARD/DCIM/Camera01/X.mp4" 3000; mkfile "$CARD/DCIM/Camera02/X.mp4" 3001
   mkdir -p "$CARD/DCIM/Camera03"; cp -p "$CARD/DCIM/Camera01/X.mp4" "$CARD/DCIM/Camera03/X.mp4"
   mk_batch 2026-10-01_luna-sd checked
   local b="$C/stage/2026-10-01_luna-sd" r="$C/nas/incoming/2026-10-01_luna-sd"
-  ( cmd_push && cmd_verify_remote ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  { script push && script verify-remote; } > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "reports failure" isnt "$rc" 0
   check "not marked flattened" test ! -e "$b/.ingest/flattened.ok"
   check "first X.mp4 is loose, intact" cmp -s "$C/nas/flat/X.mp4" "$b/DCIM/Camera01/X.mp4"
@@ -373,55 +389,53 @@ t_flatten_name_collision() {
 
 # 7a: batch folder already gone on the NAS (link dropped after the flatten)
 t_flatten_recovers_when_batch_gone() {
-  load
   mkfile "$CARD/DCIM/Camera01/A.mp4"; mkfile "$CARD/DCIM/Camera02/B.mp4"; mkfile "$CARD/DCIM/fileinfo_list.list" 100
   mk_batch 2026-10-01_luna-sd checked
   local b="$C/stage/2026-10-01_luna-sd" r="$C/nas/incoming/2026-10-01_luna-sd"
-  ( cmd_push && cmd_verify_remote ) > "$C/out" 2>&1
+  { script push && script verify-remote; } > "$C/out" 2>&1
   check "verified without flatten" test -e "$b/.ingest/verified.ok"
   # what a flatten whose reply was lost leaves behind
   mv "$r/DCIM/Camera01/A.mp4" "$r/DCIM/Camera02/B.mp4" "$C/nas/flat/"; mv "$r" "$C/nas/gone"
-  NAS_FLATTEN_TO="$C/nas/flat"
+  conf_set "NAS_FLATTEN_TO=\"$C/nas/flat\""        # the next run reads the config again
   cp "$C/nas/flat/B.mp4" "$C/keepB"; echo damaged > "$C/nas/flat/B.mp4"
-  ( cmd_verify_remote ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script verify-remote > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "a loose file with the wrong checksum: failure" is "$rc" 1
   check "not marked flattened" test ! -e "$b/.ingest/flattened.ok"
   cp "$C/keepB" "$C/nas/flat/B.mp4"
-  ( cmd_verify_remote ) > "$C/out" 2>&1; rc=$?; cat "$C/out"
+  script verify-remote > "$C/out" 2>&1; rc=$?; cat "$C/out"
   check "all loose files proven: rc 0" is "$rc" 0
   check "flattened.ok written" test -e "$b/.ingest/flattened.ok"
 }
 
 # 7b: the link dropping during verify or flatten is "unreachable", not a mismatch
 t_verify_remote_unreachable() {
-  load; NAS_FLATTEN_TO="$C/nas/flat"
+  conf_set "NAS_FLATTEN_TO=\"$C/nas/flat\""
   mkfile "$CARD/DCIM/Camera01/A.mp4"
   mk_batch 2026-10-01_luna-sd checked
   local b="$C/stage/2026-10-01_luna-sd"
-  ( cmd_push ) > "$C/out" 2>&1
-  ( SSH_FAIL=1; cmd_verify_remote ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script push > "$C/out" 2>&1
+  SSH_FAIL=1 script verify-remote > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "verify unreachable: rc 4" is "$rc" 4
   check "says could not reach" has "$C/out" "could not reach"
   echo x > "$b/.ingest/verified.ok"                # verified earlier; now only the flatten is left
-  ( SSH_FAIL=1; cmd_verify_remote ) > "$C/out" 2>&1; rc=$?; cat "$C/out"
+  SSH_FAIL=1 script verify-remote > "$C/out" 2>&1; rc=$?; cat "$C/out"
   check "flatten unreachable: rc 4" is "$rc" 4
   check "says could not reach" has "$C/out" "could not reach"
   check "not marked flattened" test ! -e "$b/.ingest/flattened.ok"
-  ( cmd_verify_remote ) > "$C/out" 2>&1; check "link back: rc 0" is $? 0
+  script verify-remote > "$C/out" 2>&1; check "link back: rc 0" is $? 0
   check "flattened.ok written" test -e "$b/.ingest/flattened.ok"
 }
 
 # 9: the NAS is checked against the laptop's manifest, and every batch is checked
 t_verify_remote_uses_local_manifest() {
-  load
   mkfile "$CARD/DCIM/Camera01/A.mp4"; mk_batch 2026-10-01_luna-sd checked
   mkfile "$CARD/DCIM/Camera01/B.mp4"; mk_batch 2026-10-02_luna-sd checked
-  ( cmd_push ) > "$C/out" 2>&1
+  script push > "$C/out" 2>&1
   # the NAS copy of batch 1 is damaged, manifest included — consistently
   local r="$C/nas/incoming/2026-10-01_luna-sd"
   echo damaged > "$r/DCIM/Camera01/A.mp4"
   ( cd "$r" && find . -type f -not -path './.ingest/*' -print0 | sort -z | xargs -0 sha256sum > .ingest/manifest.sha256 )
-  ( cmd_verify_remote ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script verify-remote > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "rc 1" is "$rc" 1
   check "damaged batch NOT verified" test ! -e "$C/stage/2026-10-01_luna-sd/.ingest/verified.ok"
   check "the next batch was still checked (stdin not swallowed)" test -e "$C/stage/2026-10-02_luna-sd/.ingest/verified.ok"
@@ -531,16 +545,14 @@ t_camera_state_on_term() {
 
 # the whole chain as the script runs it — top level, set -e in force — twice
 t_camera_full_run_under_set_e() {
-  load
-  echo "NAS_FLATTEN_TO=\"$C/nas/flat\"" >> "$C/conf"
-  { echo ". \"$T/lib.sh\""; declare -f ssh rsync rm net_guard tailscale_check uplink_conn systemd-inhibit; echo cmd_camera; } > "$C/main.sh"
+  conf_set "NAS_FLATTEN_TO=\"$C/nas/flat\""
   mkfile "$CARD/DCIM/Camera01/A.mp4"; mkfile "$CARD/DCIM/Camera01/B.mp4"; mkfile "$CARD/DCIM/fileinfo_list.list" 100
-  bash "$C/main.sh" > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script camera > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "first run: rc 0" is "$rc" 0
   check "state safe" is "$(phase)" safe
   check "both clips loose on the NAS" is "$(ls "$C/nas/flat" | tr '\n' ' ')" "A.mp4 B.mp4 "
   mkfile "$CARD/DCIM/Camera01/C.mp4"; echo changed >> "$CARD/DCIM/fileinfo_list.list"
-  bash "$C/main.sh" > "$C/out" 2>&1; rc=$?; cat "$C/out"
+  script camera > "$C/out" 2>&1; rc=$?; cat "$C/out"
   check "second run: rc 0" is "$rc" 0
   check "state safe" is "$(phase)" safe
   check "two batches, both flattened" is "$(ls "$C"/stage/*/.ingest/flattened.ok | wc -l)" 2
@@ -698,12 +710,11 @@ t_stage_refuses_zero_clips() {
 
 # a batch from a camera that isn't an Insta360: every DCIM/<folder>/ file gets linked
 t_link_any_dcim_folder() {
-  load
   mkfile "$CARD/DCIM/100GOPRO/GX010001.MP4"; mkfile "$CARD/DCIM/101GOPRO/GX010002.MP4"
   mkfile "$CARD/DCIM/100MEDIA/sub/DJI_0001.MP4"; mkfile "$CARD/DCIM/fileinfo_list.list" 100
   mk_batch 2026-10-01_cam
   local b="$C/stage/2026-10-01_cam"
-  ( link_flat "$b" ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script link > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "rc 0" is "$rc" 0
   check "every clip linked, index file not" is "$(ls -A "$C/flatlocal" | LC_ALL=C sort | tr '\n' ' ')" "DJI_0001.MP4 GX010001.MP4 GX010002.MP4 "
   check "a hard link, not a copy" test "$C/flatlocal/DJI_0001.MP4" -ef "$b/DCIM/100MEDIA/sub/DJI_0001.MP4"

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Stand-in for tailscale. Shipped so the tests do not care whether the machine
+# running them has a real Tailscale: without this, net_guard and
+# tailscale_check behave one way on a laptop and another in CI.
+#
+#   FAKE_TAILSCALE_DOWN=1   `tailscale status` fails, i.e. Tailscale is off.
+#                           net_guard should hold the upload and say so.
+#   FAKE_TAILSCALE_PATH=derp|direct   what `tailscale ping` reports.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+log_call "tailscale $*"
+
+case "${1:-}" in
+  status)
+    [ -z "${FAKE_TAILSCALE_DOWN:-}" ] || exit 1
+    printf '100.64.0.1   tester       linux   -\n' ;;
+  ping)
+    if [ "${FAKE_TAILSCALE_PATH:-direct}" = derp ]; then
+      printf 'pong from nas-test (100.64.0.2) via DERP(fra) in 73ms\n'
+    else
+      printf 'pong from nas-test (100.64.0.2) via 192.0.2.2:41641 in 4ms\n'
+    fi ;;
+  *) : ;;
+esac

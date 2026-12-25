@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Stand-in for nmcli. The tool asks it, via uplink_conn, which NetworkManager
+# connection carries the default route and whether it is metered:
+#
+#   nmcli -t -f GENERAL.CONNECTION,GENERAL.METERED dev show <dev>
+#
+#   FAKE_NET_CONNECTION=NAME   connection name to report (default: unset, so
+#                              the field comes back empty — an uplink the tool
+#                              cannot identify)
+#   FAKE_NET_METERED=yes|no    metered flag to report (default: no)
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+log_call "nmcli $*"
+
+printf 'GENERAL.CONNECTION:%s\n' "${FAKE_NET_CONNECTION:-}"
+printf 'GENERAL.METERED:%s\n'    "${FAKE_NET_METERED:-no}"
