@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Stand-in for ssh. "ssh [opts] host command..." runs the command right here,
+# so the "NAS" is just another directory in the case sandbox.
+#
+#   SSH_FAIL=1   the link is down: exit 255, exactly as real ssh does when it
+#                cannot reach the host. The tool treats 255 as "nothing is
+#                known to be wrong, it just isn't done yet" — several cases
+#                lean on that distinction.
+#
+# stdin is passed straight through: the tool pipes scripts in with `ssh ... <
+# "$scr"` and `bash -s` reads them.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    -*) shift ;;
+    *)  break ;;
+  esac
+done
+host="${1:-}"; shift || true
+
+log_call "ssh $host $*"
+
+[ -z "${SSH_FAIL:-}" ] || exit 255
+
+exec bash -c "$*"

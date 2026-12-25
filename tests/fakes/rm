@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Stand-in for rm, with two jobs.
+#
+# 1. `rm -rf` is switched off. Case sandboxes are left behind on purpose so a
+#    failure can be read afterwards, and the tool removes its own scratch dirs
+#    with -rf. Returning success without deleting keeps both true. This is
+#    what the old in-process `rm()` stub did.
+#
+# 2. Nothing may ever be deleted from the camera card. The tool has no delete
+#    path for the card by design — that is the reason it exists — so a test
+#    must be able to prove it. Any rm touching $FAKE_CARD is refused loudly
+#    and recorded in $FAKE_CARD_TRIPWIRE, which a case can assert is absent.
+#    This is a backstop, not a licence: it must never actually fire.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+log_call "rm $*"
+
+if [ -n "${FAKE_CARD:-}" ]; then
+  for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    case "$a" in
+      "$FAKE_CARD"|"$FAKE_CARD"/*)
+        printf 'rm refused: %s is on the camera card\n' "$a" >&2
+        [ -z "${FAKE_CARD_TRIPWIRE:-}" ] ||
+          { mkdir -p "$(dirname "$FAKE_CARD_TRIPWIRE")" &&
+            printf 'rm %s\n' "$*" >> "$FAKE_CARD_TRIPWIRE"; } 2>/dev/null || true
+        exit 1 ;;
+    esac
+  done
+fi
+
+case " $* " in
+  *" -rf "*|*" -fr "*) exit 0 ;;
+esac
+
+real rm "$@"

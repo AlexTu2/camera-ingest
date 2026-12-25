@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Stand-in for sleep. Real by default.
+#
+#   FAKE_SLEEP_MAX=SECS   cap every sleep at SECS. The watch loop waits
+#                         minutes between retries; a test that wants to see
+#                         two retries should not take minutes.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+want="${1:-0}"
+if [ -n "${FAKE_SLEEP_MAX:-}" ]; then
+  # strip a trailing unit suffix (30s, 2m) before comparing
+  n="${want%[smhd]}"
+  if awk "BEGIN{exit !($n > $FAKE_SLEEP_MAX)}" 2>/dev/null; then
+    want="$FAKE_SLEEP_MAX"
+  fi
+fi
+
+log_call "sleep $* -> $want"
+real sleep "$want"

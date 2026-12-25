@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Stand-in for sha256sum. Real digests by default — verification is the whole
+# point of the tool, so the tests hash for real.
+#
+#   FAKE_SHA256SUM_MODE=die   exit non-zero without reading anything, as if
+#                             the binary died part-way through a card read.
+#                             The tool must not call that a clean check.
+#
+#   FAKE_SHA256SUM_DIE_CHECKING_IN=DIR
+#   FAKE_SHA256SUM_DIE_LINE=PATH
+#                             only for a `-c` check run from DIR: report PATH
+#                             as FAILED and then die. This is the card read
+#                             that half-finishes — the tool must not read a
+#                             partial check as a clean one.
+set -uo pipefail
+. "$(dirname "$0")/_real.sh"
+
+log_call "sha256sum $*"
+
+if [ "${FAKE_SHA256SUM_MODE:-}" = die ]; then
+  echo "sha256sum: terminated" >&2
+  exit 2
+fi
+
+if [ -n "${FAKE_SHA256SUM_DIE_CHECKING_IN:-}" ] &&
+   [ "$PWD" = "$FAKE_SHA256SUM_DIE_CHECKING_IN" ]; then
+  case " $* " in
+    *" -c "*)
+      printf '%s: FAILED\n' "${FAKE_SHA256SUM_DIE_LINE:-./unknown}"
+      exit 1 ;;
+  esac
+fi
+
+real sha256sum "$@"
