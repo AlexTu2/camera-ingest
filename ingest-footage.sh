@@ -15,6 +15,16 @@ VERSION=1.0.0
 SELF="$(basename "$0")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
+# $USER is not set in every context this runs in: a systemd unit without PAM,
+# cron, `env -i`, a bare container or `su` shell. `set -u` makes reading an
+# unset variable fatal, so the script died on the NAS_USER line below before it
+# did anything — including before it could print a useful message. Fill it in
+# from the passwd database. The `:=` form assigns rather than reads, so it is
+# safe under `set -u`; a bare "$USER" is not. Exported because `$USER` is
+# normally in the environment, and the tray and hooks expect to find it there.
+: "${USER:="$(id -un)"}"
+export USER
+
 # ---------------------------------------------------------------- defaults ---
 NAS_HOST="truenas"                                  # tailscale hostname
 NAS_USER="$USER"
