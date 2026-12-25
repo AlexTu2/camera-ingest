@@ -12,7 +12,7 @@
 # Write a case with `script SUBCOMMAND`, `conf_set` and the FAKE_* variables.
 # Driving the tool from outside — command line, config, environment, PATH —
 # means a case describes behaviour rather than this particular implementation,
-# so it survives a rewrite in another language. 27 of the 34 cases do that.
+# so it survives a rewrite in another language. 28 of the 35 cases do that.
 #
 # The other 7 still call `load`, which sources the top half of the script and
 # reaches inside it. Each needs a change to the tool before it can be
@@ -166,6 +166,21 @@ t_format_check_unreadable_card() {
 }
 
 # 1: an empty card is safe, and says so without claiming files were verified
+# 1: $USER is not set under a systemd unit without PAM, cron or `env -i`, and
+# `set -u` made that fatal on the NAS_USER line before anything else ran
+t_runs_without_user() {
+  mkfile "$CARD/DCIM/Camera01/A.mp4"
+  mk_batch 2026-10-01_luna-sd checked pushed verified
+  env -u USER bash "$SCRIPT" format-check > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  check "runs with USER unset: rc 0" is "$rc" 0
+  check "does not die on an unbound variable" hasnt "$C/out" "unbound variable"
+  check "still answers the question" has "$C/out" "SAFE to format"
+  # and the name it falls back to is the real one, not empty
+  env -u USER bash "$SCRIPT" status > "$C/out" 2>&1
+  check "status runs too" is $? 0
+  check "no empty user in the NAS target" hasnt "$C/out" "@truenas"
+}
+
 t_format_check_empty_card() {
   mkfile "$CARD/DCIM/fileinfo_list.list"
   script format-check > "$C/out" 2>&1; check "rc 0" is $? 0
@@ -733,7 +748,7 @@ t_link_any_dcim_folder() {
 }
 
 # -------------------------------------------------------------------- run ---
-for c in format_check_unreadable_card format_check_empty_card stage_unreadable_card camera_unreadable_card \
+for c in runs_without_user format_check_unreadable_card format_check_empty_card stage_unreadable_card camera_unreadable_card \
          format_check_trash camera_check_ignores_index_files camera_check_sha256sum_dies camera_check_real_mismatch \
          format_check_needs_manifest_entry push_parallel_ok push_parallel_stream_dies push_parallel_interrupted \
          stage_resumes_after_copy flatten_all_footage flatten_refuses_leftovers flatten_name_collision \

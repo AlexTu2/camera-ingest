@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.0.1] - 2026-12-25
+
+A patch release: one bug fix in the script, no change to how it is used or to
+anything it writes. Upgrading is just replacing the file.
+
+### Fixed
+
+- The script no longer dies when `$USER` is not set. `NAS_USER="$USER"` was
+  read under `set -euo pipefail`, so in any context without `$USER` in the
+  environment — a systemd unit without PAM, cron, `env -i`, a bare container
+  or `su` shell — it exited on that line before it could even print why. The
+  value is now filled in from the passwd database with `id -un`, which also
+  covers the two other reads (`MEDIA_ROOT` and `CARD_GLOBS`). Covered by
+  `t_runs_without_user`, which fails against the previous version.
+
+### Changed
+
+- CI checks out with `actions/checkout@v7`. v4 ran on Node 20, which the
+  runners force onto 24 and warn about on every run; v5 was the first major on
+  Node 24, and v7 is the current one. Affects the workflow only — the tool and
+  the suites are untouched.
+
 ## [1.0.0] - 2026-12-24
 
 First released version of the tool, after it had already been in daily use on a
@@ -96,7 +120,7 @@ clip on it provably somewhere else?
   `tailscale`, `nmcli` and the rest, put first on `PATH` so the cases drive the
   tool through its command line, config and environment instead of sourcing it
   and redefining its functions. Pass-through by default, with failure injected
-  per case by `FAKE_*` variables. 27 of the 34 cases now work this way, so they
+  per case by `FAKE_*` variables. 28 of the 35 cases now work this way, so they
   describe behaviour rather than one implementation; `tests/fakes/README.md`
   documents the seam and `tests/run-tests.sh` lists the seven that still reach
   inside and what each would need.
