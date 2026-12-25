@@ -1,0 +1,8 @@
+# Normalise every text file to LF in the working tree, on every platform.
+# This tool only ever runs on Linux, and CRLF breaks it outright: bash reads
+# `set -euo pipefail\r` as `set: pipefail: invalid option name` and dies.
+# A Windows checkout without this file shows every tracked file as modified.
+* text=auto eol=lf
+
+# Binary assets — never convert.
+*.png binary
