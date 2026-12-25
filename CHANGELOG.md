@@ -96,9 +96,9 @@ clip on it provably somewhere else?
   `tailscale`, `nmcli` and the rest, put first on `PATH` so the cases drive the
   tool through its command line, config and environment instead of sourcing it
   and redefining its functions. Pass-through by default, with failure injected
-  per case by `FAKE_*` variables. 28 of the 34 cases now work this way, so they
+  per case by `FAKE_*` variables. 27 of the 34 cases now work this way, so they
   describe behaviour rather than one implementation; `tests/fakes/README.md`
-  documents the seam and `tests/run-tests.sh` lists the six that still reach
+  documents the seam and `tests/run-tests.sh` lists the seven that still reach
   inside and what each would need.
 - GitHub Actions workflow running both suites on every push and pull request,
   plus ShellCheck as a report-only step.

@@ -12,9 +12,9 @@
 # Write a case with `script SUBCOMMAND`, `conf_set` and the FAKE_* variables.
 # Driving the tool from outside — command line, config, environment, PATH —
 # means a case describes behaviour rather than this particular implementation,
-# so it survives a rewrite in another language. 28 of the 34 cases do that.
+# so it survives a rewrite in another language. 27 of the 34 cases do that.
 #
-# The other 6 still call `load`, which sources the top half of the script and
+# The other 7 still call `load`, which sources the top half of the script and
 # reaches inside it. Each needs a change to the tool before it can be
 # converted, and the tool is deliberately untouched here:
 #
@@ -36,6 +36,11 @@
 #   t_net_guard_unknown_network       asserts net_guard's own exit code (3).
 #       The nmcli and tailscale fakes already drive its inputs; it needs a
 #       subcommand that runs just the network check and returns its status.
+#   t_prune_resumes                   calls prune_stubs to build the half-done
+#       state an interrupted prune leaves, which is the whole point of the
+#       case. Needs prune's stub-writing step reachable on its own, e.g.
+#       `prune --stubs-only`. Everything after the setup is already driven
+#       through `script prune`.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="${FOOTAGE_SCRIPT:-$HERE/../ingest-footage.sh}"     # FOOTAGE_SCRIPT: test another copy
@@ -77,9 +82,13 @@ EOF
   export PATH="$FAKES:$REAL_PATH"
   # the rm fake refuses anything under the card, and records it here if asked
   export FAKE_CARD="$CARD" FAKE_CARD_TRIPWIRE="$C/card-tripwire"
-  unset SSH_FAIL FAKE_LOG FAKE_RSYNC_KILL_ON FAKE_RSYNC_STALL FAKE_SHA256SUM_MODE \
-        FAKE_SLEEP_MAX FAKE_NET_CONNECTION FAKE_NET_METERED FAKE_TAILSCALE_DOWN \
-        FAKE_TAILSCALE_PATH
+  # run_case already runs each case in its own subshell, so nothing here can
+  # leak into the next case. This is belt and braces, and keeps a case that is
+  # run on its own from inheriting a FAKE_* set in the caller's environment.
+  unset SSH_FAIL FAKE_LOG FAKE_REMOTE FAKE_RSYNC_KILL_ON FAKE_RSYNC_KILL_TARGET \
+        FAKE_RSYNC_STALL FAKE_SHA256SUM_MODE FAKE_SHA256SUM_DIE_CHECKING_IN \
+        FAKE_SHA256SUM_DIE_LINE FAKE_SLEEP_MAX FAKE_NET_CONNECTION \
+        FAKE_NET_METERED FAKE_NET_DEV FAKE_TAILSCALE_DOWN FAKE_TAILSCALE_PATH
 }
 
 # The real script, as a command, with set -e in force — the way a user runs it.
@@ -611,16 +620,16 @@ t_net_guard_unknown_network() {
 # prune: a verified batch's clips go (batch + flat link), its stubs stay and
 # still count — the card is not copied again and still shows SAFE
 mk_pruneable() {   # a batch pushed, verified, flattened into nas/flat and linked
-  load; NAS_FLATTEN_TO="$C/nas/flat"
+  conf_set "NAS_FLATTEN_TO=\"$C/nas/flat\""
   mkfile "$CARD/DCIM/Camera01/A.mp4" 5000; mkfile "$CARD/DCIM/Camera01/B.mp4" 7000; mkfile "$CARD/DCIM/fileinfo_list.list" 100
   mk_batch 2026-10-01_luna-sd checked
-  ( cmd_push && cmd_verify_remote && link_flat "$C/stage/2026-10-01_luna-sd" ) > "$C/setup" 2>&1
+  { script push && script verify-remote && script link; } > "$C/setup" 2>&1
 }
 t_prune_frees_and_still_counts() {
   mk_pruneable; local b="$C/stage/2026-10-01_luna-sd"
   check "setup: flattened" test -e "$b/.ingest/flattened.ok"
   check "setup: flat link" test "$C/flatlocal/A.mp4" -ef "$b/DCIM/Camera01/A.mp4"
-  ( cmd_prune ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script prune > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "rc 0" is "$rc" 0
   check "pruned.ok" test -e "$b/.ingest/pruned.ok"
   check "manifest kept" test -s "$b/.ingest/manifest.sha256"
@@ -649,18 +658,18 @@ t_prune_frees_and_still_counts() {
 t_prune_refuses_when_unsure() {
   mk_pruneable; local b="$C/stage/2026-10-01_luna-sd"
   mv "$C/nas/flat/B.mp4" "$C/nas/B.away"
-  ( cmd_prune ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script prune > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "missing on NAS: rc 1" is "$rc" 1
   check "names the file" has "$C/out" "B.mp4"
   check "batch kept" test -e "$b/DCIM/Camera01/A.mp4"
   check "flat link kept" test -e "$C/flatlocal/A.mp4"
   check "no pruned.ok" test ! -e "$b/.ingest/pruned.ok"
   mv "$C/nas/B.away" "$C/nas/flat/B.mp4"
-  ( SSH_FAIL=1 cmd_prune ) > "$C/out" 2>&1; rc=$?; cat "$C/out"
+  SSH_FAIL=1 script prune > "$C/out" 2>&1; rc=$?; cat "$C/out"
   check "unreachable: rc 4" is "$rc" 4
   check "batch kept" test -e "$b/DCIM/Camera01/A.mp4"
   rm -f "$b/.ingest/verified.ok"
-  ( ONLY=2026-10-01_luna-sd cmd_prune ) > "$C/out" 2>&1; rc=$?; cat "$C/out"
+  script prune --only 2026-10-01_luna-sd > "$C/out" 2>&1; rc=$?; cat "$C/out"
   check "unverified with --only: rc 1" is "$rc" 1
   check "says why" has "$C/out" "not verified"
   check "batch kept" test -e "$b/DCIM/Camera01/A.mp4"
@@ -669,8 +678,11 @@ t_prune_refuses_when_unsure() {
 # an interrupted prune (pruned.ok written, files half deleted) finishes next time
 t_prune_resumes() {
   mk_pruneable; local b="$C/stage/2026-10-01_luna-sd"
+  # still inside the tool: prune_stubs has no subcommand of its own, and the
+  # half-done state it leaves is the whole point of the case
+  load
   ( prune_stubs "$b" && printf 'bytes=12000\n' > "$b/.ingest/pruned.ok" && rm -f "$b/DCIM/Camera01/A.mp4" ) > "$C/out" 2>&1
-  ( cmd_prune ) > "$C/out" 2>&1; local rc=$?; cat "$C/out"
+  script prune > "$C/out" 2>&1; local rc=$?; cat "$C/out"
   check "rc 0" is "$rc" 0
   check "says it finished" has "$C/out" "interrupted prune"
   check "rest deleted" test ! -e "$b/DCIM/Camera01/B.mp4"
@@ -683,7 +695,7 @@ t_prune_stub_keeps_mode() {
   chmod 755 "$CARD/DCIM/Camera01" 2>/dev/null
   mk_pruneable; local b="$C/stage/2026-10-01_luna-sd"
   chmod 755 "$CARD"/DCIM/Camera01/*.mp4 "$b"/DCIM/Camera01/*.mp4
-  ( cmd_prune ) > "$C/out" 2>&1; check "prune rc 0" is $? 0; cat "$C/out"
+  script prune > "$C/out" 2>&1; check "prune rc 0" is $? 0; cat "$C/out"
   check "stub has the clip's mode" is "$(stat -c %a "$b/.ingest/stubs/DCIM/Camera01/A.mp4")" 755
   script stage --from "$CARD" --label luna-sd > "$C/out" 2>&1; check "re-stage rc 0" is $? 0; cat "$C/out"
   check "re-stage copies nothing" has "$C/out" "nothing new"
@@ -694,7 +706,7 @@ t_prune_stub_keeps_mode() {
 # the batch is never marked staged
 t_stage_refuses_zero_clips() {
   mk_pruneable; local b="$C/stage/2026-10-01_luna-sd"
-  ( cmd_prune ) > "$C/out" 2>&1; check "prune rc 0" is $? 0
+  script prune > "$C/out" 2>&1; check "prune rc 0" is $? 0
   chmod 755 "$CARD"/DCIM/Camera01/*.mp4; chmod 600 "$b"/.ingest/stubs/DCIM/Camera01/*.mp4
   mkfile "$CARD/DCIM/Camera01/C.mp4"
   script stage --from "$CARD" --label luna-sd > "$C/out" 2>&1; local rc=$?; cat "$C/out"

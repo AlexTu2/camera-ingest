@@ -34,8 +34,9 @@ variable:
 | `FAKE_TAILSCALE_PATH=derp\|direct` | `tailscale` | what `tailscale ping` reports |
 | `FAKE_LOG=PATH` | all | append every call, so a case can assert on how the tool called out |
 
-`run-tests.sh` unsets all of them per case, so one case cannot leak into the
-next.
+Isolation between cases comes from `run_case`, which runs each one in its own
+subshell. `sandbox` also unsets every variable above, which matters when a
+single case is run on its own and the caller's environment already has one set.
 
 Variables must be **exported**. A fake is a child process; `( SSH_FAIL=1;
 cmd_x )` set a shell variable that only an in-process stub could see.
@@ -51,11 +52,14 @@ neither. Faked, the answer is the same everywhere.
 `rm -rf` is switched off: case sandboxes are kept on purpose so a failure can
 be read afterwards, and the tool removes its own scratch dirs with `-rf`.
 
-The `rm` fake also **refuses anything under `$FAKE_CARD`** and records it in
-`$FAKE_CARD_TRIPWIRE`. The tool has no delete path for the card by design —
-that is the reason it exists — so this is a backstop that should never fire,
-and a case can assert the tripwire is absent. It is not a licence for the tool
-to try.
+The `rm` fake also **refuses an absolute path argument under `$FAKE_CARD`** and
+records it in `$FAKE_CARD_TRIPWIRE`, which a case can assert is absent.
+
+Read that narrowly: it is a prefix match on the arguments, so it does not catch
+a relative path with the cwd inside the card, a symlink or `..` into it, or a
+deletion by something other than `rm`. The real guarantee is that the tool has
+no card delete path at all — verified by reading it, not by this fake. The
+tripwire is there to catch the obvious mistake, and should never fire.
 
 ## Adding one
 
