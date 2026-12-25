@@ -277,8 +277,8 @@ class Resume(unittest.TestCase):
 
 class Network(unittest.TestCase):
     def test_default_dev(self):
-        self.assertEqual(tray.default_dev("default via 192.168.11.254 dev wlp0s20f3 proto dhcp metric 600 \n"
-                                          "default via 10.0.0.1 dev eth0 metric 700\n"), "wlp0s20f3")
+        self.assertEqual(tray.default_dev("default via 192.0.2.1 dev wlp0s20f3 proto dhcp metric 600 \n"
+                                          "default via 192.0.2.254 dev eth0 metric 700\n"), "wlp0s20f3")
         self.assertEqual(tray.default_dev("default dev tailscale0 scope link\n"), "tailscale0")
         self.assertEqual(tray.default_dev(""), "")
         self.assertEqual(tray.default_dev("default via 1.2.3.4 dev"), "")
